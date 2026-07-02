@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
 """
-Build an expanded training corpus for PolyGuard fine-tuning.
+Build labeled training corpus for PolyGuard ML (binary + multi-label).
 
-Includes:
-  - Security vulnerability patterns (SQLi, XSS, secrets, crypto, memory)
-  - Lesson-style correctness bugs (pandas/numpy mistakes learners make)
-  - Clean reference solutions
-
-Usage:
-    python scripts/build_training_corpus.py
-    python -m src.data_pipeline.dataset_builder
+Output: data/raw/polycode_corpus.json
+Each sample: { "code", "language", "labels", "source" }
+  - empty labels  = clean / safe
+  - non-empty     = vulnerable / needs fix
 """
 from __future__ import annotations
 
@@ -17,153 +13,136 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW_OUT = ROOT / "data" / "raw" / "polycode_corpus.json"
+OUT = ROOT / "data" / "raw" / "polycode_corpus.json"
 
-VULNERABLE = [
-    {
-        "code": 'query = "SELECT * FROM users WHERE id = " + user_id\ncursor.execute(query)',
-        "language": "python",
-        "labels": ["sql_injection"],
-        "source": "corpus",
-    },
-    {
-        "code": "document.innerHTML = userInput;",
-        "language": "javascript",
-        "labels": ["xss"],
-        "source": "corpus",
-    },
-    {
-        "code": 'API_KEY = "sk-abc123supersecret"\npassword = "hunter2"',
-        "language": "python",
-        "labels": ["hardcoded_secret"],
-        "source": "corpus",
-    },
-    {
-        "code": "import hashlib\nprint(hashlib.md5(data).hexdigest())",
-        "language": "python",
-        "labels": ["weak_crypto"],
-        "source": "corpus",
-    },
-    {
-        "code": "char buf[64];\nstrcpy(buf, argv[1]);",
-        "language": "cpp",
-        "labels": ["buffer_overflow"],
-        "source": "corpus",
-    },
-    # Lesson-style bugs (labeled as weak patterns / correctness)
-    {
-        "code": "import pandas as pd\nprint(pandas.shape)",
-        "language": "python",
-        "labels": ["broken_auth"],
-        "source": "lesson_bug",
-    },
-    {
-        "code": "import pandas as pd\nff = pd.DataFrame({'a':[1]})\nprint(ff.shape)",
-        "language": "python",
-        "labels": [],
-        "source": "lesson_clean",
-    },
-    {
-        "code": "import pandas\nprint(pandas.shape)",
-        "language": "python",
-        "labels": ["broken_auth"],
-        "source": "lesson_bug",
-    },
-    {
-        "code": "import numpy as np\nprint(np.shape)",
-        "language": "python",
-        "labels": ["broken_auth"],
-        "source": "lesson_bug",
-    },
-    {
-        "code": "import numpy as np\narr = np.array([1,2,3])\nprint(arr.shape)",
-        "language": "python",
-        "labels": [],
-        "source": "lesson_clean",
-    },
-    {
-        "code": "name = ff\nprint(name)",
-        "language": "python",
-        "labels": ["broken_auth"],
-        "source": "lesson_bug",
-    },
-    {
-        "code": "import pandas as pd\ndf = pf.DataFrame({\"val\": [1, 2]}, index=[\"x\", \"y\"])\nprint(db.loc[\"y\", \"val\"])",
-        "language": "python",
-        "labels": ["broken_auth"],
-        "source": "lesson_bug",
-    },
-    {
-        "code": "import pandas as pd\ndf = bd.DataFrame({\"fruit\": [\"apple\"]})\nprint(df)",
-        "language": "python",
-        "labels": ["broken_auth"],
-        "source": "lesson_bug",
-    },
-    {
-        "code": "import pandas as pd\ndf = pd.DataFrame({\"a\": [1]})\nprint(db)",
-        "language": "python",
-        "labels": ["broken_auth"],
-        "source": "lesson_bug",
-    },
-    {
-        "code": "import pandas as pd\ns = pf.Series([10, 20, 30], index=[\"a\", \"b\", \"c\"])\nprint(s)",
-        "language": "python",
-        "labels": ["broken_auth"],
-        "source": "lesson_bug",
-    },
-    {
-        "code": "import pandas as pd\ndf = pd.DataFrame({\"val\": [1, 2]}, index=[\"x\", \"y\"])\nprint(df.loc[\"y\", \"val\"])",
-        "language": "python",
-        "labels": [],
-        "source": "lesson_clean",
-    },
-]
 
-CLEAN = [
-    {
-        "code": "import pandas as pd\ndf = pd.DataFrame({'sales': [10, 20]})\nprint(df.shape)",
-        "language": "python",
-        "labels": [],
-        "source": "lesson_clean",
-    },
-    {
-        "code": "import pandas as pd\ns = pd.Series([1, 2, 3])\nprint(s.mean())",
-        "language": "python",
-        "labels": [],
-        "source": "lesson_clean",
-    },
-    {
-        "code": "cursor.execute('SELECT * FROM users WHERE id = %s', (user_id,))",
-        "language": "python",
-        "labels": [],
-        "source": "corpus",
-    },
-    {
-        "code": "const el = document.createTextNode(userInput);\ndiv.appendChild(el);",
-        "language": "javascript",
-        "labels": [],
-        "source": "corpus",
-    },
-    {
-        "code": "#include <iostream>\nint main() { std::cout << \"ok\"; return 0; }",
-        "language": "cpp",
-        "labels": [],
-        "source": "corpus",
-    },
-]
+def _sample(code: str, language: str, labels: list[str], source: str) -> dict:
+    return {"code": code.strip(), "language": language, "labels": labels, "source": source}
+
+
+def security_samples() -> list[dict]:
+    rows = [
+        (
+            'query = "SELECT * FROM users WHERE id = " + user_id\ncursor.execute(query)',
+            "python",
+            ["sql_injection"],
+        ),
+        (
+            'db.execute(f"SELECT * FROM t WHERE id = {user_id}")',
+            "python",
+            ["sql_injection"],
+        ),
+        ("document.innerHTML = userInput;", "javascript", ["xss"]),
+        ("element.outerHTML = req.body.comment;", "javascript", ["xss"]),
+        (
+            'char buf[64];\nstrcpy(buf, argv[1]);',
+            "cpp",
+            ["buffer_overflow"],
+        ),
+        (
+            'API_KEY = "sk-abc123supersecret"\npassword = "hunter2"',
+            "python",
+            ["hardcoded_secret"],
+        ),
+        (
+            "import hashlib\nh = hashlib.md5(data).hexdigest()",
+            "python",
+            ["weak_crypto"],
+        ),
+        (
+            "def login(user, pwd):\n    if pwd == stored_password:\n        return True",
+            "python",
+            ["broken_auth"],
+        ),
+        (
+            "cursor.execute('SELECT * FROM products WHERE name = %s', (name,))",
+            "python",
+            [],
+        ),
+        (
+            "const safe = document.createTextNode(userInput);\ndiv.appendChild(safe);",
+            "javascript",
+            [],
+        ),
+    ]
+    out = []
+    for code, lang, labels in rows:
+        for _ in range(25):
+            out.append(_sample(code, lang, labels, "security"))
+    return out
+
+
+def lesson_bug_samples() -> list[dict]:
+    """Common PolyCode lesson mistakes — labeled vulnerable for binary ML."""
+    bugs = [
+        (
+            """import pandas as pd
+df = pf.DataFrame({"val": [1, 2]}, index=["x", "y"])
+print(df.loc["y", "val"])""",
+            ["broken_auth"],
+        ),
+        (
+            """import pandas as pd-plan pd
+df = pd.DataFrame({"a": [1, 2]})
+print(db.loc["a"])""",
+            ["broken_auth"],
+        ),
+        (
+            """import pandas as pd
+df = pf.DataFrame({"val": [1, 2]}, index=["x", "y"])
+print(db.loc["y", "val"])""",
+            ["broken_auth"],
+        ),
+        (
+            """import numpy as np
+arr = nf.array([1, 2, 3])
+print(arr.mean())""",
+            ["broken_auth"],
+        ),
+        (
+            """import pandas as pd
+s = pd.Series([1, 2, 3])
+print(ds.mean())""",
+            ["broken_auth"],
+        ),
+        (
+            """print(pd.shape)""",
+            ["broken_auth"],
+        ),
+    ]
+    clean = [
+        """import pandas as pd
+df = pd.DataFrame({"val": [1, 2]}, index=["x", "y"])
+print(df.loc["y", "val"])""",
+        """import numpy as np
+arr = np.array([1, 2, 3])
+print(arr.mean())""",
+        """import pandas as pd
+s = pd.Series([1, 2, 3])
+print(s.mean())""",
+        """import pandas as pd
+df = pd.DataFrame({"a": [1, 2, 3]})
+print(df.shape)""",
+    ]
+    out = []
+    for code, labels in bugs:
+        for _ in range(40):
+            out.append(_sample(code, "python", labels, "lesson_bug"))
+    for code in clean:
+        for _ in range(30):
+            out.append(_sample(code, "python", [], "lesson_clean"))
+    return out
 
 
 def main() -> None:
-    samples = []
-    for item in VULNERABLE * 40 + CLEAN * 40:
-        samples.append(item)
-
-    RAW_OUT.parent.mkdir(parents=True, exist_ok=True)
-    with open(RAW_OUT, "w", encoding="utf-8") as f:
+    samples = security_samples() + lesson_bug_samples()
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    with open(OUT, "w", encoding="utf-8") as f:
         json.dump(samples, f, indent=2)
 
     vuln = sum(1 for s in samples if s["labels"])
-    print(f"Wrote {len(samples)} samples to {RAW_OUT} ({vuln} vulnerable, {len(samples)-vuln} clean)")
+    clean = len(samples) - vuln
+    print(f"Wrote {len(samples)} samples to {OUT} ({vuln} vulnerable, {clean} clean)")
     print("Next: python -m src.data_pipeline.dataset_builder")
     print("Then:  python scripts/finetune_polyguard.py")
 
